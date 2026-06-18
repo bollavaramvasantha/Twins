@@ -1,0 +1,162 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: twins-production
+
+---
+# ConfigMap for Shared Environment parameters
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: twins-config
+  namespace: twins-production
+data:
+  POSTGRES_SERVER: "postgres-service.twins-production.svc.cluster.local"
+  NEO4J_URI: "bolt://neo4j-service.twins-production.svc.cluster.local:7687"
+  REDIS_HOST: "redis-service.twins-production.svc.cluster.local"
+  POSTGRES_DB: "digital_twins"
+
+---
+# Backend Microservice Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: twins-backend
+  namespace: twins-production
+  labels:
+    app: twins-backend
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: twins-backend
+  template:
+    metadata:
+      labels:
+        app: twins-backend
+    spec:
+      containers:
+      - name: backend-api
+        image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/twins/backend:v1.2.0
+        ports:
+        - containerPort: 8000
+        envFrom:
+        - configMapRef:
+            name: twins-config
+        env:
+        - name: POSTGRES_USER
+          value: "postgres"
+        - name: POSTGRES_PASSWORD
+          value: "postgrespassword"
+        - name: NEO4J_USER
+          value: "neo4j"
+        - name: NEO4J_PASSWORD
+          value: "neo4jpassword"
+        resources:
+          limits:
+            cpu: "1"
+            memory: 2Gi
+          requests:
+            cpu: "250m"
+            memory: 512Mi
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+
+---
+# Backend Cluster Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: twins-backend-service
+  namespace: twins-production
+spec:
+  selector:
+    app: twins-backend
+  ports:
+    - protocol: TCP
+      port: 8000
+      targetPort: 8000
+  type: ClusterIP
+
+---
+# Frontend Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: twins-frontend
+  namespace: twins-production
+  labels:
+    app: twins-frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: twins-frontend
+  template:
+    metadata:
+      labels:
+        app: twins-frontend
+    spec:
+      containers:
+      - name: frontend-ui
+        image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/twins/frontend:v1.2.0
+        ports:
+        - containerPort: 3000
+        env:
+        - name: NEXT_PUBLIC_API_URL
+          value: "http://twins-backend-service:8000/api/v1"
+        resources:
+          limits:
+            cpu: "500m"
+            memory: 1Gi
+          requests:
+            cpu: "100m"
+            memory: 256Mi
+
+---
+# Frontend Cluster Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: twins-frontend-service
+  namespace: twins-production
+spec:
+  selector:
+    app: twins-frontend
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 3000
+  type: LoadBalancer
+
+---
+# Horizontal Pod Autoscaler (HPA) for Backend scaling
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: twins-backend-hpa
+  namespace: twins-production
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: twins-backend
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
